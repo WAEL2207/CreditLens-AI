@@ -1,11 +1,3 @@
-scikit-learn
-lightgbm
-shap
-evidently>=0.7.23
-fastapi
-uvicorn
-gradio
-pandas>=2.0,<3.0
-pyarrow
-joblib
-matplotlib
+-r requirements-api.txt
+gradio>=5.0,<7.0
+matplotlib>=3.8,<4.0

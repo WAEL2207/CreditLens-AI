@@ -1,11 +1,15 @@
 """FastAPI backend for CreditLens AI predictions, SHAP explanations, and drift monitoring."""
 
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 import sys
+import threading
 from typing import Any
 
-from evidently import Report
+from evidently import DataDefinition, Dataset, Report
 from evidently.presets import DataDriftPreset
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +24,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.schemas import (
     ApplicantInput,
+    DriftBatchRequest,
+    DriftReportSource,
     DriftScenario,
     DriftSummaryResponse,
     EngineeredFeatures,
@@ -29,12 +35,19 @@ from backend.schemas import (
     RiskTier,
     ShapContribution,
 )
-from ml.train import engineer_features
+from ml.train import ENGINEERED_COLUMNS, engineer_features
 
 MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "model.joblib"
 REFERENCE_DATA_PATH = PROJECT_ROOT / "ml" / "artifacts" / "reference_data.parquet"
 
-ENGINEERED_COLUMNS = ("UTILIZATION_RATIO", "AVG_PAY_DELAY", "PAY_TO_BILL_RATIO")
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+DEFAULT_CORS_ORIGIN_REGEX = r"https://.*\.vercel\.app"
+
 MONETARY_COLUMNS = (
     "LIMIT_BAL",
     "BILL_AMT1",
@@ -67,24 +80,55 @@ PAY_AMT_COLUMNS = (
     "PAY_AMT5",
     "PAY_AMT6",
 )
+DRIFT_CATEGORICAL_COLUMNS = (
+    "SEX",
+    "EDUCATION",
+    "MARRIAGE",
+    "PAY_0",
+    "PAY_2",
+    "PAY_3",
+    "PAY_4",
+    "PAY_5",
+    "PAY_6",
+)
+
+_STATE_LOCK = threading.Lock()
+
+
+def get_cors_settings() -> tuple[list[str], str | None]:
+    """Resolve allowed CORS origins from ALLOWED_ORIGINS env var or safe defaults."""
+    raw = os.environ.get("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return DEFAULT_CORS_ORIGINS, DEFAULT_CORS_ORIGIN_REGEX
+    if raw == "*":
+        return ["*"], None
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or DEFAULT_CORS_ORIGINS, None
 
 
 def load_app_state(target_app: FastAPI) -> None:
-    """Load model bundle, reference dataset, and SHAP explainer once."""
+    """Load model bundle, reference dataset, SHAP explainer, and drift cache once."""
     if getattr(target_app.state, "artifacts_loaded", False):
         return
 
-    bundle = joblib.load(MODEL_PATH)
-    model = bundle["model"]
-    feature_names = list(bundle["feature_names"])
-    reference_data = pd.read_parquet(REFERENCE_DATA_PATH)[feature_names]
-    explainer = shap.TreeExplainer(model)
+    with _STATE_LOCK:
+        if getattr(target_app.state, "artifacts_loaded", False):
+            return
 
-    target_app.state.model = model
-    target_app.state.feature_names = feature_names
-    target_app.state.reference_data = reference_data
-    target_app.state.explainer = explainer
-    target_app.state.artifacts_loaded = True
+        bundle = joblib.load(MODEL_PATH)
+        model = bundle["model"]
+        feature_names = list(bundle["feature_names"])
+        metadata = dict(bundle.get("metadata", {}))
+        reference_data = pd.read_parquet(REFERENCE_DATA_PATH)[feature_names]
+        explainer = shap.TreeExplainer(model)
+
+        target_app.state.model = model
+        target_app.state.feature_names = feature_names
+        target_app.state.metadata = metadata
+        target_app.state.reference_data = reference_data
+        target_app.state.explainer = explainer
+        target_app.state.drift_cache = {}
+        target_app.state.artifacts_loaded = True
 
 
 @asynccontextmanager
@@ -97,24 +141,26 @@ async def lifespan(target_app: FastAPI):
 app = FastAPI(
     title="CreditLens AI API",
     description="Explainable Credit Risk Scoring & Data Drift Monitoring API",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
+_cors_origins, _cors_origin_regex = get_cors_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
 def assign_risk_tier(probability: float) -> RiskTier:
-    """Map default probability to Low (<0.35), Medium (0.35-0.65), or High (>0.65)."""
-    if probability < 0.35:
+    """Map calibrated default probability to Low (<0.25), Medium (0.25-0.55), or High (>0.55)."""
+    if probability < 0.25:
         return "Low"
-    if probability <= 0.65:
+    if probability <= 0.55:
         return "Medium"
     return "High"
 
@@ -152,7 +198,8 @@ def simulate_production_data(
     reference_data: pd.DataFrame, feature_names: list[str], scenario: DriftScenario
 ) -> pd.DataFrame:
     """Create a simulated production batch from reference_data for drift monitoring."""
-    raw_columns = [col for col in feature_names if col not in ENGINEERED_COLUMNS]
+    engineered_set = set(ENGINEERED_COLUMNS)
+    raw_columns = [col for col in feature_names if col not in engineered_set]
     rng = np.random.default_rng(42)
 
     current = (
@@ -192,14 +239,47 @@ def _is_test_failed(test_entry: dict[str, Any]) -> bool:
     return str(status_value).upper() == "FAIL"
 
 
+def run_evidently_drift(
+    reference_data: pd.DataFrame,
+    current_data: pd.DataFrame,
+    feature_names: list[str],
+    source: DriftReportSource,
+) -> DriftSummaryResponse:
+    """Run Evidently DataDriftPreset with explicit schema definition and stable tests."""
+    cat_cols = [col for col in feature_names if col in DRIFT_CATEGORICAL_COLUMNS]
+    num_cols = [col for col in feature_names if col not in DRIFT_CATEGORICAL_COLUMNS]
+
+    data_def = DataDefinition(
+        numerical_columns=num_cols,
+        categorical_columns=cat_cols,
+    )
+    ref_ds = Dataset.from_pandas(reference_data[feature_names], data_definition=data_def)
+    curr_ds = Dataset.from_pandas(current_data[feature_names], data_definition=data_def)
+
+    # Jensen-Shannon on discrete/categorical codes avoids chi-square zero-bin division warnings.
+    report = Report(
+        [DataDriftPreset(cat_method="jensenshannon", num_method="ks")],
+        include_tests=True,
+    )
+    snapshot = report.run(current_data=curr_ds, reference_data=ref_ds)
+
+    return parse_evidently_drift_report(
+        report_dict=snapshot.dict(),
+        reference_data=reference_data,
+        current_data=current_data,
+        feature_names=feature_names,
+        scenario=source,
+    )
+
+
 def parse_evidently_drift_report(
     report_dict: dict[str, Any],
     reference_data: pd.DataFrame,
     current_data: pd.DataFrame,
     feature_names: list[str],
-    scenario: DriftScenario,
+    scenario: DriftReportSource,
 ) -> DriftSummaryResponse:
-    """Parse an Evidently 0.7.23 Report snapshot dict into DriftSummaryResponse."""
+    """Parse an Evidently 0.7.x Report snapshot dict into DriftSummaryResponse."""
     tests_by_metric_id: dict[str, dict[str, Any]] = {}
     for test in report_dict.get("tests", []):
         metric_id = test.get("metric_config", {}).get("metric_id")
@@ -258,24 +338,28 @@ def parse_evidently_drift_report(
         drifted_features_count=drifted_count,
         total_features=len(ordered_features),
         drift_share=drift_share,
+        cached=False,
         features=ordered_features,
     )
 
 
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    """Return service and loaded model status."""
+    """Return service readiness, loaded feature count, and model validation metrics."""
     load_app_state(app)
+    metadata: dict[str, Any] = getattr(app.state, "metadata", {})
     return HealthResponse(
         status="ok",
         model_loaded=True,
         feature_count=len(app.state.feature_names),
+        model_version=str(metadata.get("model_version", "2.0.0")),
+        metrics=metadata.get("metrics"),
     )
 
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(applicant: ApplicantInput) -> PredictResponse:
-    """Predict default probability and return local SHAP feature attributions."""
+    """Predict calibrated default probability and return top-10 SHAP attributions."""
     load_app_state(app)
     model = app.state.model
     feature_names: list[str] = app.state.feature_names
@@ -310,6 +394,10 @@ def predict(applicant: ApplicantInput) -> PredictResponse:
             UTILIZATION_RATIO=float(row_values["UTILIZATION_RATIO"]),
             AVG_PAY_DELAY=float(row_values["AVG_PAY_DELAY"]),
             PAY_TO_BILL_RATIO=float(row_values["PAY_TO_BILL_RATIO"]),
+            MAX_PAY_DELAY=float(row_values["MAX_PAY_DELAY"]),
+            DELINQUENT_MONTHS=float(row_values["DELINQUENT_MONTHS"]),
+            AVG_UTILIZATION_6M=float(row_values["AVG_UTILIZATION_6M"]),
+            BILL_TREND=float(row_values["BILL_TREND"]),
         ),
         shap_contributions=contributions[:10],
     )
@@ -318,20 +406,42 @@ def predict(applicant: ApplicantInput) -> PredictResponse:
 @app.get("/drift-summary", response_model=DriftSummaryResponse)
 def drift_summary(
     scenario: DriftScenario = Query(default="moderate"),
+    refresh: bool = Query(default=False, description="Bypass in-memory scenario cache"),
 ) -> DriftSummaryResponse:
-    """Run Evidently data drift analysis for healthy, moderate, or severe scenarios."""
+    """Run (or serve cached) Evidently data drift analysis for simulated scenarios."""
     load_app_state(app)
+    drift_cache: dict[str, DriftSummaryResponse] = app.state.drift_cache
+
+    if not refresh and scenario in drift_cache:
+        return drift_cache[scenario].model_copy(update={"cached": True})
+
     reference_data: pd.DataFrame = app.state.reference_data
     feature_names: list[str] = app.state.feature_names
 
     current_data = simulate_production_data(reference_data, feature_names, scenario)
-    report = Report([DataDriftPreset()], include_tests=True)
-    snapshot = report.run(current_data=current_data, reference_data=reference_data)
-
-    return parse_evidently_drift_report(
-        report_dict=snapshot.dict(),
+    result = run_evidently_drift(
         reference_data=reference_data,
         current_data=current_data,
         feature_names=feature_names,
-        scenario=scenario,
+        source=scenario,
+    )
+    drift_cache[scenario] = result
+    return result
+
+
+@app.post("/drift-analyze", response_model=DriftSummaryResponse)
+def drift_analyze(batch: DriftBatchRequest) -> DriftSummaryResponse:
+    """Run live Evidently data drift analysis on a custom production batch."""
+    load_app_state(app)
+    reference_data: pd.DataFrame = app.state.reference_data
+    feature_names: list[str] = app.state.feature_names
+
+    raw_df = pd.DataFrame([record.model_dump() for record in batch.records])
+    current_data = engineer_features(raw_df)[feature_names]
+
+    return run_evidently_drift(
+        reference_data=reference_data,
+        current_data=current_data,
+        feature_names=feature_names,
+        source="custom",
     )
