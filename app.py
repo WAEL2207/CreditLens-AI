@@ -1,11 +1,27 @@
-"""Hugging Face Spaces Gradio entrypoint wrapping the CreditLens AI FastAPI backend."""
+"""Hugging Face Spaces Gradio entrypoint serving UI status and FastAPI routes."""
 
 import os
 
+from fastapi.middleware.cors import CORSMiddleware
 import gradio as gr
-import uvicorn
+from gradio.routes import App
 
-from backend.main import app as fastapi_app
+from backend.main import app as fastapi_app, load_app_state
+
+
+class CorsGradioApp(App):
+    """Gradio FastAPI wrapper keeping CORSMiddleware outermost for cross-origin APIs."""
+
+    def build_middleware_stack(self):
+        cors_middlewares = [
+            mw for mw in self.user_middleware if mw.cls is CORSMiddleware
+        ]
+        other_middlewares = [
+            mw for mw in self.user_middleware if mw.cls is not CORSMiddleware
+        ]
+        self.user_middleware = cors_middlewares + other_middlewares
+        return super().build_middleware_stack()
+
 
 with gr.Blocks(title="CreditLens AI API") as demo:
     gr.Markdown(
@@ -22,10 +38,32 @@ FastAPI backend is live and serving LightGBM credit risk scoring, SHAP local exp
 """
     )
 
-app = gr.mount_gradio_app(fastapi_app, demo, path="/")
+
+def start_server(block: bool = True) -> None:
+    """Initialize ML artifacts, mount FastAPI routes + CORS, and launch Gradio."""
+    load_app_state(fastapi_app)
+
+    gradio_app = CorsGradioApp()
+    gradio_app.include_router(fastapi_app.router)
+    gradio_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    server_name = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
+    demo.launch(
+        server_name=server_name,
+        share=False,
+        prevent_thread_lock=True,
+        _app=gradio_app,
+    )
+
+    if block:
+        demo.block_thread()
+
 
 if __name__ == "__main__":
-    host = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
-    port = int(os.environ.get("GRADIO_SERVER_PORT") or os.environ.get("PORT") or 7860)
-    print(f"Starting CreditLens AI server on {host}:{port}")
-    uvicorn.run(app, host=host, port=port)
+    start_server(block=True)
