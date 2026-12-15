@@ -471,8 +471,8 @@ export default function DriftMonitorTab({
           <h2 className="text-xl font-semibold text-white">Monitor data drift</h2>
           <p className="mt-1 text-sm text-slate-400">
             A model is only reliable while new clients look like the ones it learned from. This
-            page compares new data with 1,000 training clients and flags the features that have
-            changed.
+            page compares new data with a sample of training clients and flags the features that
+            have changed.
           </p>
         </div>
         <ModeToggle mode={mode} onChange={onModeChange} />
