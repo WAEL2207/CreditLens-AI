@@ -42,7 +42,7 @@ FastAPI backend is live and serving calibrated **LightGBM** credit risk scoring,
 ### Active API Routes
 - `GET /health` — Readiness status, feature count (`30` features), and validation metrics
 - `POST /predict` — Calibrated default probability, risk tier (`Low` / `Medium` / `High`), engineered financial ratios, and top-10 local SHAP attributions
-- `GET /drift-summary?scenario=healthy|moderate|severe` — Cached Evidently `DataDriftPreset` summary against the 1,000-row stratified baseline
+- `GET /drift-summary?scenario=healthy|moderate|severe` — Cached Evidently `DataDriftPreset` summary: simulated batches from held-out rows vs the training baseline
 - `POST /drift-analyze` — Live Evidently drift analysis for custom production batches (20–5,000 records)
 - `GET /docs` — Interactive Swagger / OpenAPI documentation
 """

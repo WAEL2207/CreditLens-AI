@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -39,6 +41,10 @@ from ml.train import ENGINEERED_COLUMNS, engineer_features
 
 MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "model.joblib"
 REFERENCE_DATA_PATH = PROJECT_ROOT / "ml" / "artifacts" / "reference_data.parquet"
+# Optional held-out sample (from the test split) written by newer ml/train.py runs.
+HOLDOUT_DATA_PATH = PROJECT_ROOT / "ml" / "artifacts" / "holdout_data.parquet"
+
+DEFAULT_RISK_THRESHOLDS = {"low_max": 0.25, "medium_max": 0.55}
 
 DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
@@ -46,7 +52,8 @@ DEFAULT_CORS_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 ]
-DEFAULT_CORS_ORIGIN_REGEX = r"https://.*\.vercel\.app"
+# Only this project's Vercel deployments (production and previews), not every *.vercel.app site.
+DEFAULT_CORS_ORIGIN_REGEX = r"https://credit-?lens-ai(-[a-z0-9-]+)?\.vercel\.app"
 
 MONETARY_COLUMNS = (
     "LIMIT_BAL",
@@ -92,7 +99,10 @@ DRIFT_CATEGORICAL_COLUMNS = (
     "PAY_6",
 )
 
+logger = logging.getLogger("creditlens")
+
 _STATE_LOCK = threading.Lock()
+_DRIFT_CACHE_LOCK = threading.Lock()
 
 
 def get_cors_settings() -> tuple[list[str], str | None]:
@@ -104,6 +114,44 @@ def get_cors_settings() -> tuple[list[str], str | None]:
         return ["*"], None
     origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
     return origins or DEFAULT_CORS_ORIGINS, None
+
+
+def check_library_versions(expected: dict[str, str]) -> list[str]:
+    """Warn when installed libraries differ from those that trained the model artifact.
+
+    A pickled model loaded under a different LightGBM or scikit-learn release can fail
+    to load or silently change scores, so mismatches are logged at startup.
+    """
+    mismatches: list[str] = []
+    for package, trained in (expected or {}).items():
+        try:
+            installed = version(package)
+        except PackageNotFoundError:
+            installed = "not installed"
+        if installed != trained:
+            mismatches.append(f"{package}: trained {trained}, installed {installed}")
+    if mismatches:
+        logger.warning("Model library version mismatch: %s", "; ".join(mismatches))
+    return mismatches
+
+
+def split_baseline_and_current(
+    reference_data: pd.DataFrame, holdout_data: pd.DataFrame | None
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return (baseline, current_pool) with no rows in common.
+
+    Drift scenarios must compare the baseline against rows it does not contain;
+    otherwise the "healthy" scenario compares data with itself and can never drift.
+    Prefer the held-out test sample when present, else split the reference in half.
+    """
+    if holdout_data is not None and len(holdout_data) > 0:
+        return reference_data.reset_index(drop=True), holdout_data.reset_index(drop=True)
+
+    shuffled = reference_data.sample(frac=1.0, random_state=7).reset_index(drop=True)
+    half = len(shuffled) // 2
+    return shuffled.iloc[:half].reset_index(drop=True), shuffled.iloc[half:].reset_index(
+        drop=True
+    )
 
 
 def load_app_state(target_app: FastAPI) -> None:
@@ -119,15 +167,29 @@ def load_app_state(target_app: FastAPI) -> None:
         model = bundle["model"]
         feature_names = list(bundle["feature_names"])
         metadata = dict(bundle.get("metadata", {}))
-        reference_data = pd.read_parquet(REFERENCE_DATA_PATH)[feature_names]
+        reference_full = pd.read_parquet(REFERENCE_DATA_PATH)[feature_names]
+        holdout_data = (
+            pd.read_parquet(HOLDOUT_DATA_PATH)[feature_names]
+            if HOLDOUT_DATA_PATH.exists()
+            else None
+        )
+        reference_data, current_pool = split_baseline_and_current(reference_full, holdout_data)
         explainer = shap.TreeExplainer(model)
 
         target_app.state.model = model
         target_app.state.feature_names = feature_names
         target_app.state.metadata = metadata
         target_app.state.reference_data = reference_data
+        target_app.state.current_pool = current_pool
+        target_app.state.risk_thresholds = {
+            **DEFAULT_RISK_THRESHOLDS,
+            **dict(metadata.get("risk_thresholds") or {}),
+        }
         target_app.state.explainer = explainer
         target_app.state.drift_cache = {}
+        target_app.state.version_mismatches = check_library_versions(
+            dict(metadata.get("library_versions") or {})
+        )
         target_app.state.artifacts_loaded = True
 
 
@@ -156,11 +218,17 @@ app.add_middleware(
 )
 
 
-def assign_risk_tier(probability: float) -> RiskTier:
-    """Map calibrated default probability to Low (<0.25), Medium (0.25-0.55), or High (>0.55)."""
-    if probability < 0.25:
+def assign_risk_tier(
+    probability: float, thresholds: dict[str, float] | None = None
+) -> RiskTier:
+    """Map default probability to a tier using the model's saved thresholds.
+
+    Defaults: Low (<0.25), Medium (0.25-0.55), High (>0.55).
+    """
+    limits = {**DEFAULT_RISK_THRESHOLDS, **(thresholds or {})}
+    if probability < limits["low_max"]:
         return "Low"
-    if probability <= 0.55:
+    if probability <= limits["medium_max"]:
         return "Medium"
     return "High"
 
@@ -195,18 +263,14 @@ def extract_positive_class_shap(
 
 
 def simulate_production_data(
-    reference_data: pd.DataFrame, feature_names: list[str], scenario: DriftScenario
+    current_pool: pd.DataFrame, feature_names: list[str], scenario: DriftScenario
 ) -> pd.DataFrame:
-    """Create a simulated production batch from reference_data for drift monitoring."""
+    """Create a simulated production batch from rows that are not in the drift baseline."""
     engineered_set = set(ENGINEERED_COLUMNS)
     raw_columns = [col for col in feature_names if col not in engineered_set]
     rng = np.random.default_rng(42)
 
-    current = (
-        reference_data[raw_columns]
-        .sample(frac=0.8, replace=False, random_state=42)
-        .reset_index(drop=True)
-    )
+    current = current_pool[raw_columns].reset_index(drop=True).copy()
 
     if scenario == "healthy":
         # Perturb only non-zero monetary fields to preserve zero-inflated distributions.
@@ -354,6 +418,8 @@ def health() -> HealthResponse:
         feature_count=len(app.state.feature_names),
         model_version=str(metadata.get("model_version", "2.0.0")),
         metrics=metadata.get("metrics"),
+        risk_thresholds=app.state.risk_thresholds,
+        fairness_audit=metadata.get("fairness_audit"),
     )
 
 
@@ -370,7 +436,7 @@ def predict(applicant: ApplicantInput) -> PredictResponse:
     X_row = engineered_df[feature_names]
 
     default_probability = float(model.predict_proba(X_row)[0][1])
-    risk_tier = assign_risk_tier(default_probability)
+    risk_tier = assign_risk_tier(default_probability, app.state.risk_thresholds)
 
     base_value, shap_values = extract_positive_class_shap(explainer, X_row)
     row_values = X_row.iloc[0]
@@ -414,20 +480,24 @@ def drift_summary(
     load_app_state(app)
     drift_cache: dict[str, DriftSummaryResponse] = app.state.drift_cache
 
-    if not refresh and scenario in drift_cache:
-        return drift_cache[scenario].model_copy(update={"cached": True})
+    if not refresh:
+        with _DRIFT_CACHE_LOCK:
+            cached = drift_cache.get(scenario)
+        if cached is not None:
+            return cached.model_copy(update={"cached": True})
 
     reference_data: pd.DataFrame = app.state.reference_data
     feature_names: list[str] = app.state.feature_names
 
-    current_data = simulate_production_data(reference_data, feature_names, scenario)
+    current_data = simulate_production_data(app.state.current_pool, feature_names, scenario)
     result = run_evidently_drift(
         reference_data=reference_data,
         current_data=current_data,
         feature_names=feature_names,
         source=scenario,
     )
-    drift_cache[scenario] = result
+    with _DRIFT_CACHE_LOCK:
+        drift_cache[scenario] = result
     return result
 
 

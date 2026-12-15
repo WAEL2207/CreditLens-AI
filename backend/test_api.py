@@ -13,10 +13,18 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.main import app
+from backend.main import app, assign_risk_tier, split_baseline_and_current
 from ml.train import ENGINEERED_COLUMNS, engineer_features
 
 EXPECTED_FEATURE_COUNT = 30
+
+# Scores of the bundled model for the three reference payloads below. A library upgrade
+# that changes how the pickled model predicts will fail this check in CI.
+GOLDEN_PROBABILITIES = {
+    "low": 0.0945,
+    "medium": 0.3189,
+    "high": 0.6799,
+}
 
 LOW_RISK_PAYLOAD = {
     "LIMIT_BAL": 350000,
@@ -171,6 +179,13 @@ def test_health_and_cors() -> None:
         untrusted = client.get("/health", headers={"Origin": "https://evil.example.com"})
         assert untrusted.headers.get("access-control-allow-origin") is None
 
+        preview_origin = "https://credit-lens-ai-git-feature-abc123-team.vercel.app"
+        preview = client.get("/health", headers={"Origin": preview_origin})
+        assert preview.headers.get("access-control-allow-origin") == preview_origin
+
+        other_vercel = client.get("/health", headers={"Origin": "https://evil.vercel.app"})
+        assert other_vercel.headers.get("access-control-allow-origin") is None
+
         data = resp.json()
         assert data["status"] == "ok"
         assert data["model_loaded"] is True
@@ -196,6 +211,53 @@ def test_predict_risk_tiers_and_partial_payload() -> None:
         high_resp = client.post("/predict", json=HIGH_RISK_PAYLOAD)
         assert high_resp.status_code == 200
         _assert_predict_payload(high_resp.json(), "High")
+
+
+def test_predict_matches_golden_probabilities() -> None:
+    """The bundled model scores the reference payloads exactly as when it was trained."""
+    with TestClient(app) as client:
+        for name, payload in (
+            ("low", LOW_RISK_PAYLOAD),
+            ("medium", MEDIUM_RISK_PAYLOAD),
+            ("high", HIGH_RISK_PAYLOAD),
+        ):
+            prob = client.post("/predict", json=payload).json()["default_probability"]
+            assert abs(prob - GOLDEN_PROBABILITIES[name]) < 1e-3, (name, prob)
+
+
+def test_risk_tiers_follow_thresholds() -> None:
+    """Tiers use the saved thresholds, and the API reports the ones it uses."""
+    assert assign_risk_tier(0.20) == "Low"
+    assert assign_risk_tier(0.40) == "Medium"
+    assert assign_risk_tier(0.60) == "High"
+    custom = {"low_max": 0.10, "medium_max": 0.30}
+    assert assign_risk_tier(0.20, custom) == "Medium"
+    assert assign_risk_tier(0.40, custom) == "High"
+
+    with TestClient(app) as client:
+        data = client.get("/health").json()
+        assert data["risk_thresholds"] == {"low_max": 0.25, "medium_max": 0.55}
+        assert data["fairness_audit"]["by_sex"]["disparate_impact_ratio"] > 0.8
+
+
+def test_drift_baseline_never_overlaps_current_pool() -> None:
+    """Simulated batches must not reuse baseline rows, or "healthy" compares data to itself."""
+    with TestClient(app) as client:
+        client.get("/health")
+        baseline = app.state.reference_data
+        pool = app.state.current_pool
+        assert len(baseline) > 0 and len(pool) > 0
+        merged = baseline.merge(pool, how="inner")
+        assert merged.empty
+
+    reference = pd.DataFrame({"a": range(10), "b": range(10, 20)})
+    base, current = split_baseline_and_current(reference, None)
+    assert len(base) == 5 and len(current) == 5
+    assert set(base["a"]).isdisjoint(set(current["a"]))
+
+    holdout = pd.DataFrame({"a": [99], "b": [100]})
+    base, current = split_baseline_and_current(reference, holdout)
+    assert len(base) == 10 and current["a"].tolist() == [99]
 
 
 def test_predict_rejects_invalid_inputs() -> None:
@@ -292,6 +354,9 @@ def main() -> None:
     test_feature_engineering_zero_bill_and_code_normalization()
     test_health_and_cors()
     test_predict_risk_tiers_and_partial_payload()
+    test_predict_matches_golden_probabilities()
+    test_risk_tiers_follow_thresholds()
+    test_drift_baseline_never_overlaps_current_pool()
     test_predict_rejects_invalid_inputs()
     test_drift_summary_scenarios_caching_and_no_scipy_warnings()
     test_drift_analyze_custom_batch()
