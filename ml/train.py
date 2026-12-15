@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import os
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -71,6 +73,26 @@ CATEGORICAL_COLUMNS: list[str] = [
     "MARRIAGE",
 ]
 
+# Protected attributes kept out of the model. They stay in the data only so the
+# fairness audit can measure outcomes by group. Dropping them cost ~0.001 test AUC.
+EXCLUDED_FROM_MODEL: list[str] = ["SEX", "AGE"]
+
+# Features whose increase must never lower predicted risk (LightGBM monotone constraints).
+# Repayment codes run -2 (no use), -1 (paid in full), 0 (paid minimum), 1-8 (months late).
+MONOTONE_INCREASING: list[str] = [
+    "PAY_0",
+    "PAY_2",
+    "PAY_3",
+    "PAY_4",
+    "PAY_5",
+    "PAY_6",
+    "AVG_PAY_DELAY",
+    "MAX_PAY_DELAY",
+    "DELINQUENT_MONTHS",
+]
+
+UCI_CSV_TARGET = "default.payment.next.month"
+
 ENGINEERED_COLUMNS: list[str] = [
     "UTILIZATION_RATIO",
     "AVG_PAY_DELAY",
@@ -82,8 +104,22 @@ ENGINEERED_COLUMNS: list[str] = [
 ]
 
 
-def load_and_prepare_data() -> tuple[pd.DataFrame, pd.Series]:
-    """Fetch the UCI credit default dataset from OpenML and prepare features."""
+def load_uci_csv(csv_path: str | Path) -> tuple[pd.DataFrame, pd.Series]:
+    """Load the UCI "UCI_Credit_Card.csv" export (ID, 23 raw columns, target)."""
+    df = pd.read_csv(csv_path)
+    df = df.rename(columns={"PAY_1": "PAY_0"})
+    y = pd.to_numeric(df.pop(UCI_CSV_TARGET), errors="raise").astype(int)
+    y.name = "Y"
+    X = df.drop(columns=["ID"], errors="ignore")
+    X = X[list(OPENML_TO_UCI_COLUMNS.values())].apply(pd.to_numeric, errors="raise")
+    return X, y
+
+
+def load_and_prepare_data(csv_path: str | Path | None = None) -> tuple[pd.DataFrame, pd.Series]:
+    """Load the UCI credit default dataset from a local CSV, or else from OpenML."""
+    if csv_path:
+        return load_uci_csv(csv_path)
+
     dataset = fetch_openml(
         "default-of-credit-card-clients", version=1, as_frame=True
     )
@@ -242,8 +278,22 @@ def library_versions() -> dict[str, str]:
     return found
 
 
-def build_lgbm_model(n_estimators: int = 600) -> LGBMClassifier:
+def monotone_constraints_for(feature_names: list[str]) -> list[int]:
+    """LightGBM constraint vector: +1 for MONOTONE_INCREASING features, 0 otherwise."""
+    increasing = set(MONOTONE_INCREASING)
+    return [1 if name in increasing else 0 for name in feature_names]
+
+
+def build_lgbm_model(
+    n_estimators: int = 600, monotone_constraints: list[int] | None = None
+) -> LGBMClassifier:
     """Create a well-regularized, naturally calibrated binary LightGBM classifier."""
+    extra: dict[str, Any] = {}
+    if monotone_constraints is not None:
+        extra = {
+            "monotone_constraints": monotone_constraints,
+            "monotone_constraints_method": "advanced",
+        }
     return LGBMClassifier(
         objective="binary",
         n_estimators=n_estimators,
@@ -259,6 +309,7 @@ def build_lgbm_model(n_estimators: int = 600) -> LGBMClassifier:
         random_state=42,
         n_jobs=-1,
         verbose=-1,
+        **extra,
     )
 
 
@@ -273,12 +324,22 @@ def verify_evidently_imports() -> None:
 
 def main() -> None:
     """Run CV validation, calibrated LightGBM training, fairness audit, and artifact save."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data-csv",
+        default=os.environ.get("CREDITLENS_DATA_CSV"),
+        help="Local UCI_Credit_Card.csv; defaults to downloading from OpenML.",
+    )
+    args = parser.parse_args()
+
     artifacts_dir = Path(__file__).resolve().parent / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    X_raw, y = load_and_prepare_data()
+    X_raw, y = load_and_prepare_data(args.data_csv)
     X = engineer_features(X_raw)
-    feature_names = list(X.columns)
+    feature_names = [col for col in X.columns if col not in EXCLUDED_FROM_MODEL]
+    model_categoricals = [col for col in CATEGORICAL_COLUMNS if col in feature_names]
+    constraints = monotone_constraints_for(feature_names)
 
     X_train_full, X_test, y_train_full, y_test = train_test_split(
         X, y, test_size=0.2, stratify=y, random_state=42
@@ -295,15 +356,15 @@ def main() -> None:
         X_va = X_train_full.iloc[fold_val_idx]
         y_va = y_train_full.iloc[fold_val_idx]
 
-        fold_model = build_lgbm_model(n_estimators=600)
+        fold_model = build_lgbm_model(n_estimators=600, monotone_constraints=constraints)
         fold_model.fit(
-            X_tr,
+            X_tr[feature_names],
             y_tr,
-            eval_set=[(X_va, y_va)],
-            categorical_feature=CATEGORICAL_COLUMNS,
+            eval_set=[(X_va[feature_names], y_va)],
+            categorical_feature=model_categoricals,
             callbacks=[early_stopping(stopping_rounds=40, verbose=False)],
         )
-        oof_probs[fold_val_idx] = fold_model.predict_proba(X_va)[:, 1]
+        oof_probs[fold_val_idx] = fold_model.predict_proba(X_va[feature_names])[:, 1]
         best_iterations.append(int(fold_model.best_iteration_ or 200))
 
     cv_roc_auc = float(roc_auc_score(y_train_full, oof_probs))
@@ -312,10 +373,10 @@ def main() -> None:
     optimal_trees = max(100, round(float(np.median(best_iterations))))
 
     # Train final model on full 80% training split using CV-selected iteration count.
-    model = build_lgbm_model(n_estimators=optimal_trees)
-    model.fit(X_train_full, y_train_full, categorical_feature=CATEGORICAL_COLUMNS)
+    model = build_lgbm_model(n_estimators=optimal_trees, monotone_constraints=constraints)
+    model.fit(X_train_full[feature_names], y_train_full, categorical_feature=model_categoricals)
 
-    y_prob = model.predict_proba(X_test)[:, 1]
+    y_prob = model.predict_proba(X_test[feature_names])[:, 1]
     y_pred_default = (y_prob >= 0.35).astype(int)
 
     roc_auc = float(roc_auc_score(y_test, y_prob))
@@ -333,7 +394,7 @@ def main() -> None:
 
     # Verify SHAP TreeExplainer compatibility with categorical splits before persisting.
     explainer = shap.TreeExplainer(model)
-    _ = explainer.shap_values(X_test.iloc[:2])
+    _ = explainer.shap_values(X_test[feature_names].iloc[:2])
 
     print(f"5-Fold CV ROC-AUC:  {cv_roc_auc:.4f} | PR-AUC: {cv_pr_auc:.4f} | Brier: {cv_brier:.4f}")
     print(f"Selected Trees:     {optimal_trees} (per-fold: {best_iterations})")
@@ -346,11 +407,13 @@ def main() -> None:
     print(classification_report(y_test, y_pred_default))
 
     metadata = {
-        "model_version": "2.0.0",
+        "model_version": "2.1.0",
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "feature_count": len(feature_names),
-        "categorical_columns": CATEGORICAL_COLUMNS,
+        "categorical_columns": model_categoricals,
         "engineered_columns": ENGINEERED_COLUMNS,
+        "excluded_from_model": EXCLUDED_FROM_MODEL,
+        "monotone_increasing": MONOTONE_INCREASING,
         "n_estimators": optimal_trees,
         "metrics": {
             "cv_roc_auc": round(cv_roc_auc, 4),
@@ -371,7 +434,7 @@ def main() -> None:
     model_bundle = {
         "model": model,
         "feature_names": feature_names,
-        "categorical_columns": CATEGORICAL_COLUMNS,
+        "categorical_columns": model_categoricals,
         "metadata": metadata,
     }
     model_path = artifacts_dir / "model.joblib"

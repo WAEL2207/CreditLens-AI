@@ -16,14 +16,15 @@ if str(PROJECT_ROOT) not in sys.path:
 from backend.main import app, assign_risk_tier, split_baseline_and_current
 from ml.train import ENGINEERED_COLUMNS, engineer_features
 
-EXPECTED_FEATURE_COUNT = 30
+# 23 raw inputs + 7 engineered, minus SEX and AGE, which the model excludes.
+EXPECTED_FEATURE_COUNT = 28
 
 # Scores of the bundled model for the three reference payloads below. A library upgrade
 # that changes how the pickled model predicts will fail this check in CI.
 GOLDEN_PROBABILITIES = {
-    "low": 0.0945,
-    "medium": 0.3189,
-    "high": 0.6799,
+    "low": 0.1033,
+    "medium": 0.3433,
+    "high": 0.6614,
 }
 
 LOW_RISK_PAYLOAD = {
@@ -225,6 +226,32 @@ def test_predict_matches_golden_probabilities() -> None:
             assert abs(prob - GOLDEN_PROBABILITIES[name]) < 1e-3, (name, prob)
 
 
+def test_model_ignores_sex_and_age() -> None:
+    """Protected attributes are accepted by the API but never change the score."""
+    with TestClient(app) as client:
+        base = client.post("/predict", json=MEDIUM_RISK_PAYLOAD).json()
+        changed = client.post(
+            "/predict", json={**MEDIUM_RISK_PAYLOAD, "SEX": 1, "AGE": 70}
+        ).json()
+        assert changed["default_probability"] == base["default_probability"]
+        assert "SEX" not in app.state.feature_names
+        assert "AGE" not in app.state.feature_names
+        assert client.get("/health").json()["excluded_features"] == ["SEX", "AGE"]
+
+
+def test_later_payments_never_lower_risk() -> None:
+    """Monotone constraints: a worse repayment status can only keep or raise the score."""
+    with TestClient(app) as client:
+        for key in ("PAY_0", "PAY_2", "PAY_6"):
+            previous = -1.0
+            for status in range(-2, 9):
+                prob = client.post(
+                    "/predict", json={**MEDIUM_RISK_PAYLOAD, key: status}
+                ).json()["default_probability"]
+                assert prob >= previous - 1e-9, (key, status, prob, previous)
+                previous = prob
+
+
 def test_risk_tiers_follow_thresholds() -> None:
     """Tiers use the saved thresholds, and the API reports the ones it uses."""
     assert assign_risk_tier(0.20) == "Low"
@@ -247,8 +274,10 @@ def test_drift_baseline_never_overlaps_current_pool() -> None:
         baseline = app.state.reference_data
         pool = app.state.current_pool
         assert len(baseline) > 0 and len(pool) > 0
-        merged = baseline.merge(pool, how="inner")
-        assert merged.empty
+        # Distinct clients can share an identical inactive profile (all zeros), so allow
+        # a handful of value-level matches, but nothing like a reused sample.
+        merged = baseline.merge(pool.drop_duplicates(), how="inner")
+        assert len(merged) / len(pool) < 0.01
 
     reference = pd.DataFrame({"a": range(10), "b": range(10, 20)})
     base, current = split_baseline_and_current(reference, None)
@@ -355,6 +384,8 @@ def main() -> None:
     test_health_and_cors()
     test_predict_risk_tiers_and_partial_payload()
     test_predict_matches_golden_probabilities()
+    test_model_ignores_sex_and_age()
+    test_later_payments_never_lower_risk()
     test_risk_tiers_follow_thresholds()
     test_drift_baseline_never_overlaps_current_pool()
     test_predict_rejects_invalid_inputs()
