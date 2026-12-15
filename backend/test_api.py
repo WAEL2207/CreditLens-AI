@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 import warnings
+from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pandas as pd
+from fastapi.testclient import TestClient
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.main import app  # noqa: E402
-from ml.train import ENGINEERED_COLUMNS, engineer_features  # noqa: E402
+from backend.main import app
+from ml.train import ENGINEERED_COLUMNS, engineer_features
 
 EXPECTED_FEATURE_COUNT = 30
 

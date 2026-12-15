@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import joblib
-from lightgbm import LGBMClassifier, early_stopping
 import numpy as np
 import pandas as pd
 import shap
+from lightgbm import LGBMClassifier, early_stopping
 from sklearn.datasets import fetch_openml
 from sklearn.metrics import (
     average_precision_score,
@@ -291,7 +291,7 @@ def main() -> None:
     cv_roc_auc = float(roc_auc_score(y_train_full, oof_probs))
     cv_pr_auc = float(average_precision_score(y_train_full, oof_probs))
     cv_brier = float(brier_score_loss(y_train_full, oof_probs))
-    optimal_trees = max(100, int(round(float(np.median(best_iterations)))))
+    optimal_trees = max(100, round(float(np.median(best_iterations))))
 
     # Train final model on full 80% training split using CV-selected iteration count.
     model = build_lgbm_model(n_estimators=optimal_trees)
@@ -324,7 +324,7 @@ def main() -> None:
 
     metadata = {
         "model_version": "2.0.0",
-        "trained_at_utc": datetime.now(timezone.utc).isoformat(),
+        "trained_at_utc": datetime.now(UTC).isoformat(),
         "feature_count": len(feature_names),
         "categorical_columns": CATEGORICAL_COLUMNS,
         "engineered_columns": ENGINEERED_COLUMNS,

@@ -8,14 +8,15 @@ import os
 import gradio as gr
 import uvicorn
 
-from backend.main import app as fastapi_app, load_app_state
+from backend.main import app as fastapi_app
+from backend.main import load_app_state
 
 try:
     import spaces
 
     _gpu_decorator = spaces.GPU
     _ZEROGPU_AVAILABLE = True
-except Exception:
+except ImportError:
     _ZEROGPU_AVAILABLE = False
 
     def _gpu_decorator(fn):

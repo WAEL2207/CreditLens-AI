@@ -2,27 +2,27 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import os
-from pathlib import Path
 import sys
 import threading
-from typing import Any
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any
 
-from evidently import DataDefinition, Dataset, Report
-from evidently.presets import DataDriftPreset
-from fastapi import FastAPI, Query
-from fastapi.middleware.cors import CORSMiddleware
 import joblib
 import numpy as np
 import pandas as pd
 import shap
+from evidently import DataDefinition, Dataset, Report
+from evidently.presets import DataDriftPreset
+from fastapi import FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.schemas import (  # noqa: E402
+from backend.schemas import (
     ApplicantInput,
     DriftBatchRequest,
     DriftReportSource,
@@ -35,7 +35,7 @@ from backend.schemas import (  # noqa: E402
     RiskTier,
     ShapContribution,
 )
-from ml.train import ENGINEERED_COLUMNS, engineer_features  # noqa: E402
+from ml.train import ENGINEERED_COLUMNS, engineer_features
 
 MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "model.joblib"
 REFERENCE_DATA_PATH = PROJECT_ROOT / "ml" / "artifacts" / "reference_data.parquet"
@@ -298,7 +298,7 @@ def parse_evidently_drift_report(
 
         if metric_type.endswith("DriftedColumnsCount"):
             value = metric.get("value", {})
-            drifted_count = int(round(float(value.get("count", 0))))
+            drifted_count = round(float(value.get("count", 0)))
             drift_share = float(value.get("share", 0.0))
             drift_share_threshold = float(config.get("drift_share", 0.5))
 
@@ -405,8 +405,10 @@ def predict(applicant: ApplicantInput) -> PredictResponse:
 
 @app.get("/drift-summary", response_model=DriftSummaryResponse)
 def drift_summary(
-    scenario: DriftScenario = Query(default="moderate"),
-    refresh: bool = Query(default=False, description="Bypass in-memory scenario cache"),
+    scenario: Annotated[DriftScenario, Query()] = "moderate",
+    refresh: Annotated[
+        bool, Query(description="Bypass in-memory scenario cache")
+    ] = False,
 ) -> DriftSummaryResponse:
     """Run (or serve cached) Evidently data drift analysis for simulated scenarios."""
     load_app_state(app)
