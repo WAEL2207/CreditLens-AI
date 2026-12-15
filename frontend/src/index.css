@@ -3,7 +3,20 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    color-scheme: dark;
+  }
   input[type="range"] {
     accent-color: #38bdf8;
+  }
+  select option {
+    background-color: #020617;
+  }
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }
