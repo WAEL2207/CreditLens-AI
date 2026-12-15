@@ -11,6 +11,7 @@ export default function RiskScoringTab({
   autoScore,
   stale,
   averageRate,
+  excludedFeatures,
   onAutoScoreChange,
   onFieldChange,
   onReplaceValues,
@@ -32,6 +33,7 @@ export default function RiskScoringTab({
           <ApplicantForm
             values={formValues}
             activePreset={activePreset}
+            excludedFeatures={excludedFeatures}
             onFieldChange={onFieldChange}
             onReplaceValues={onReplaceValues}
             onPresetClick={onPresetClick}

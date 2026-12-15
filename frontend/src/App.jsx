@@ -173,6 +173,7 @@ export default function App() {
 
   const stale = !autoScore && prediction != null && !sameValues(formValues, scoredValues);
   const averageRate = health?.metrics?.true_default_rate ?? FALLBACK_DEFAULT_RATE;
+  const excludedFeatures = health?.excluded_features ?? [];
 
   const lazyFallback = (
     <div className="space-y-4">
@@ -230,6 +231,7 @@ export default function App() {
             autoScore={autoScore}
             stale={stale}
             averageRate={averageRate}
+            excludedFeatures={excludedFeatures}
             onAutoScoreChange={setAutoScore}
             onFieldChange={handleFieldChange}
             onReplaceValues={handleReplaceValues}

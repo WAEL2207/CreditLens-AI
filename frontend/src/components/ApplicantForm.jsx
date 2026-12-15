@@ -57,11 +57,15 @@ function SelectField({ id, label, value, options, onChange, hint }) {
 export default function ApplicantForm({
   values,
   activePreset,
+  excludedFeatures = [],
   onFieldChange,
   onReplaceValues,
   onPresetClick,
 }) {
   const set = (key) => (val) => onFieldChange(key, val);
+  const ignored = (key) => excludedFeatures.includes(key);
+  const IGNORED_HINT =
+    "The current model doesn't use this field. It's kept only to check that scores are fair across groups.";
   const limitSliderMax = Math.max(500000, values.LIMIT_BAL);
 
   return (
@@ -105,8 +109,9 @@ export default function ApplicantForm({
             <SectionTitle icon={UserRound} step={1} title="About the client" />
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="field-AGE" className="mb-1 block text-xs font-medium text-slate-400">
+                <label htmlFor="field-AGE" className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
                   Age
+                  {ignored("AGE") && <InfoTip text={IGNORED_HINT} />}
                 </label>
                 <NumberField
                   id="field-AGE"
@@ -136,7 +141,11 @@ export default function ApplicantForm({
                 value={values.SEX}
                 options={SELECT_FIELDS.SEX}
                 onChange={set("SEX")}
-                hint="The model was trained with this field. Its fairness check is on the About the model page."
+                hint={
+                  ignored("SEX")
+                    ? IGNORED_HINT
+                    : "The model was trained with this field. Its fairness check is on the About the model page."
+                }
               />
             </div>
           </section>

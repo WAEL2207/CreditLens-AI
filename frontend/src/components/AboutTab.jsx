@@ -1,5 +1,5 @@
 import { BookOpen, Database, Gauge, Scale, ShieldCheck } from "lucide-react";
-import { RISK_TIERS } from "../constants";
+import { RISK_TIERS, featureLabel } from "../constants";
 import { API_BASE_URL } from "../api";
 import { Card, CardHeader, InfoTip, Skeleton } from "./ui";
 
@@ -40,6 +40,9 @@ const GLOSSARY = [
 
 export default function AboutTab({ health, healthError }) {
   const metrics = health?.metrics;
+  const excluded = health?.excluded_features ?? [];
+  const disparateImpact = health?.fairness_audit?.by_sex?.disparate_impact_ratio ?? null;
+  const rawInputs = 23 - excluded.length;
 
   return (
     <div className="space-y-5">
@@ -106,14 +109,28 @@ export default function AboutTab({ health, healthError }) {
         <Card>
           <CardHeader icon={Scale} title="Fairness and limits" />
           <ul className="list-disc space-y-2 pl-5 text-sm text-slate-300">
-            <li>
-              The model is checked for equal treatment of men and women: women are flagged at about
-              0.85× the rate of men, which passes the common "four-fifths" rule.
-            </li>
-            <li>
-              Sex, age and marital status are model inputs. Many lending laws restrict using them,
-              so check the rules where you operate before any real use.
-            </li>
+            {disparateImpact != null && (
+              <li>
+                The model is checked for equal treatment of men and women: women are flagged at about{" "}
+                {disparateImpact.toFixed(2)}× the rate of men
+                {disparateImpact >= 0.8 ? ', which passes the common "four-fifths" rule' : ""}.
+              </li>
+            )}
+            {excluded.length > 0 ? (
+              <li>
+                {excluded
+                  .map((key, i) => (i === 0 ? featureLabel(key) : featureLabel(key).toLowerCase()))
+                  .join(" and ")}{" "}
+                {excluded.length > 1 ? "are" : "is"} not used to score clients. They're kept
+                only to measure fairness. Marital status is still a model input; check the rules
+                where you operate before any real use.
+              </li>
+            ) : (
+              <li>
+                Sex, age and marital status are model inputs. Many lending laws restrict using them,
+                so check the rules where you operate before any real use.
+              </li>
+            )}
             <li>
               The data is from Taiwan in 2005, and amounts are in New Taiwan dollars. Scores for
               other markets or periods may be off; the drift monitor helps spot this.
@@ -150,7 +167,7 @@ export default function AboutTab({ health, healthError }) {
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Features</dt>
               <dd className="font-mono text-slate-200">
-                {health?.feature_count ?? "n/a"} (23 inputs + 7 computed)
+                {health?.feature_count ?? "n/a"} ({rawInputs} inputs + 7 computed)
               </dd>
             </div>
             <div className="flex justify-between gap-3">
