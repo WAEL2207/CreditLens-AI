@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -324,7 +324,7 @@ def main() -> None:
 
     metadata = {
         "model_version": "2.0.0",
-        "trained_at_utc": datetime.now(UTC).isoformat(),
+        "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "feature_count": len(feature_names),
         "categorical_columns": CATEGORICAL_COLUMNS,
         "engineered_columns": ENGINEERED_COLUMNS,

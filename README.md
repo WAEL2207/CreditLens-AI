@@ -4,7 +4,6 @@ emoji: 🔍
 colorFrom: blue
 colorTo: indigo
 sdk: gradio
-python_version: 3.12
 app_file: app.py
 pinned: false
 ---

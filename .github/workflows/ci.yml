@@ -66,18 +66,51 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout full git history
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          lfs: true
 
-      - name: Push main branch to Hugging Face Space
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install huggingface_hub
+        run: pip install --no-cache-dir "huggingface_hub>=0.25,<2.0"
+
+      - name: Upload repository to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          if [ -z "$HF_TOKEN" ]; then
-            echo "Error: HF_TOKEN repository secret is not set." >&2
-            exit 1
-          fi
-          git push --force "https://Wael-ky:${HF_TOKEN}@huggingface.co/spaces/Wael-ky/creditlens-ai" HEAD:main
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              raise SystemExit("Error: HF_TOKEN repository secret is empty or missing.")
+
+          api = HfApi(token=token)
+          who = api.whoami()
+          print(f"Authenticated to Hugging Face as: {who.get('name', 'unknown')}")
+
+          commit_sha = os.environ.get("GITHUB_SHA", "manual")[:7]
+          api.upload_folder(
+              folder_path=".",
+              repo_id="Wael-ky/creditlens-ai",
+              repo_type="space",
+              commit_message=f"sync: deploy CreditLens AI from GitHub main ({commit_sha})",
+              ignore_patterns=[
+                  ".git/**",
+                  ".git*",
+                  ".github/**",
+                  "frontend/**",
+                  ".venv/**",
+                  "**/__pycache__/**",
+                  "*.pyc",
+                  ".pytest_cache/**",
+                  ".ruff_cache/**",
+                  "requirements-dev.txt",
+              ],
+          )
+          print("Successfully synced Wael-ky/creditlens-ai on Hugging Face Spaces!")
+          EOF
