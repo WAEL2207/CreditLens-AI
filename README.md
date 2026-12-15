@@ -30,11 +30,11 @@ CreditLens AI is an end-to-end MLOps and Risk Intelligence application built on 
                                                                 v
 +-----------------------------------+       +----------------------------------------+
 |     React + Vite Dashboard        | <---> |         FastAPI Backend (backend/)     |
-|  - Tab 1: Risk Score + 23 Inputs  | HTTP  |  - GET  /health (readiness + metrics)  |
-|  - Top-10 SHAP BarChart (Recharts)| JSON  |  - POST /predict  (LightGBM + SHAP)    |
-|  - Tab 2: Drift Monitor (Evidently|       |  - GET  /drift-summary (cached)        |
-+-----------------------------------+       |  - POST /drift-analyze (custom batch)  |
-                                            +----------------------------------------+
+|  - Assess: guided form, live score| HTTP  |  - GET  /health (readiness + metrics)  |
+|    gauge, plain-language reasons  | JSON  |  - POST /predict  (LightGBM + SHAP)    |
+|  - Drift: scenarios + CSV upload  |       |  - GET  /drift-summary (cached)        |
+|  - About: metrics, fairness, terms|       |  - POST /drift-analyze (custom batch)  |
++-----------------------------------+       +----------------------------------------+
 ```
 
 ---
@@ -160,10 +160,19 @@ CreditLens AI/
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── DriftMonitorTab.jsx
+│   │   │   ├── AboutTab.jsx         # model metrics, fairness notes, glossary
+│   │   │   ├── ApplicantForm.jsx    # guided 3-step client form
+│   │   │   ├── DriftMonitorTab.jsx  # scenarios + CSV batch upload
 │   │   │   ├── Header.jsx
+│   │   │   ├── NumberField.jsx
+│   │   │   ├── RiskGauge.jsx
+│   │   │   ├── RiskResult.jsx       # score, decision, reasons, indicators
 │   │   │   ├── RiskScoringTab.jsx
-│   │   │   └── ShapChart.jsx
+│   │   │   ├── ShapChart.jsx
+│   │   │   └── ui.jsx               # shared cards, tooltips, alerts
+│   │   ├── lib/
+│   │   │   ├── applicant.js         # form sanitizing helpers
+│   │   │   └── csv.js               # CSV parsing + template download
 │   │   ├── api.js
 │   │   ├── App.jsx
 │   │   ├── constants.js

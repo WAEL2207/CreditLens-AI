@@ -98,4 +98,13 @@ export function getDriftSummary(
   });
 }
 
+export function analyzeDriftBatch(records, { signal } = {}) {
+  return requestJson("/drift-analyze", {
+    method: "POST",
+    body: JSON.stringify({ records }),
+    signal,
+    timeoutMs: 60000,
+  });
+}
+
 export { API_BASE_URL };
