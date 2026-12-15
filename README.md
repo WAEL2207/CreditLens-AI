@@ -1,3 +1,13 @@
+---
+title: CreditLens AI
+emoji: 🔍
+colorFrom: blue
+colorTo: indigo
+sdk: gradio
+app_file: app.py
+pinned: false
+---
+
 # CreditLens AI
 
 **Explainable Credit Risk Scoring & Production Data Drift Monitoring Platform**
