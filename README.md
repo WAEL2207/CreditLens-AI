@@ -41,19 +41,19 @@ CreditLens AI is an end-to-end MLOps and Risk Intelligence application built on 
 
 ## Model Validation Metrics & Feature Engineering
 
-Trained via `ml/train.py` using 5-fold stratified cross-validation with early stopping (`objective="binary"`, native LightGBM categorical handling for `SEX`, `EDUCATION`, `MARRIAGE`, regularized depth/leaf constraints, and naturally calibrated probabilities) on an 80/20 stratified split (24,000 train / 6,000 test):
+Trained via `ml/train.py` using 5-fold stratified cross-validation with early stopping (`objective="binary"`, native LightGBM categorical handling for `EDUCATION` and `MARRIAGE`, monotone constraints so later repayment never lowers risk, regularized depth/leaf constraints, and naturally calibrated probabilities). It uses an 80/20 stratified split (24,000 train / 6,000 test). `SEX` and `AGE` are excluded from the model and used only for the fairness audit:
 
 | Metric | Score | Notes |
 | --- | --- | --- |
-| **5-Fold CV ROC-AUC** | `0.7883` | Out-of-fold discrimination (`PR-AUC: 0.5635`, `Brier: 0.1329`) |
-| **Test ROC-AUC** | `0.7827` | Held-out 6,000-borrower discriminative ranking |
-| **Test PR-AUC** | `0.5576` | Precision-Recall AUC under ~22.1% positive default rate |
-| **Test Brier Score** | `0.1344` | Proper scoring rule measuring probability accuracy |
-| **Calibration (ECE)** | `0.0089` | Mean predicted probability `22.17%` vs true default rate `22.12%` |
+| **5-Fold CV ROC-AUC** | `0.7874` | Out-of-fold discrimination (`PR-AUC: 0.5614`, `Brier: 0.1332`) |
+| **Test ROC-AUC** | `0.7814` | Held-out 6,000-borrower discriminative ranking |
+| **Test PR-AUC** | `0.5574` | Precision-Recall AUC under ~22.1% positive default rate |
+| **Test Brier Score** | `0.1347` | Proper scoring rule measuring probability accuracy |
+| **Calibration (ECE)** | `0.0105` | Mean predicted probability `22.17%` vs true default rate `22.12%` |
 | **Overall Test Accuracy** | `0.81` | Evaluated at operating threshold `0.35` (`Recall: 0.48`, `Precision: 0.57`) |
-| **Fairness Audit (`SEX`)** | `0.8498` | Female/Male flagged-rate disparate impact ratio (> 0.80 four-fifths rule) |
+| **Fairness Audit (`SEX`)** | `0.8632` | Female/Male flagged-rate disparate impact ratio at 0.35 (0.907 at 0.25, 0.929 at 0.55; > 0.80 four-fifths rule) |
 
-### Engineered Financial Features (30 Total Features)
+### Engineered Financial Features (28 Model Features: 21 raw + 7 engineered)
 Raw UCI codes are normalized consistently across training and serving (`EDUCATION ∈ {0,5,6} -> 4`, `MARRIAGE = 0 -> 3`), followed by 7 bounded domain features:
 1. `UTILIZATION_RATIO` = `clip(BILL_AMT1 / max(LIMIT_BAL, 1), -1, 5)`
 2. `AVG_PAY_DELAY` = row-wise mean of `['PAY_0', 'PAY_2', 'PAY_3', 'PAY_4', 'PAY_5', 'PAY_6']`
@@ -68,16 +68,16 @@ Raw UCI codes are normalized consistently across training and serving (`EDUCATIO
 ## API Reference
 
 ### `GET /health`
-Returns service readiness, loaded feature count (`30`), model version, and validation metrics.
+Returns service readiness, loaded feature count (`28`), model version, and validation metrics.
 ```json
 {
   "status": "ok",
   "model_loaded": true,
-  "feature_count": 30,
+  "feature_count": 28,
   "model_version": "2.0.0",
   "metrics": {
-    "test_roc_auc": 0.7827,
-    "test_ece": 0.0089
+    "test_roc_auc": 0.7814,
+    "test_ece": 0.0105
   }
 }
 ```
@@ -104,6 +104,8 @@ Accepts a custom production batch (`{"records": [...]}` with `20–5000` `Applic
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe ml\train.py
+# or, with a local copy of UCI_Credit_Card.csv instead of downloading from OpenML:
+.\.venv\Scripts\python.exe ml\train.py --data-csv path\to\UCI_Credit_Card.csv
 ```
 
 ### 2. Start the FastAPI Backend
