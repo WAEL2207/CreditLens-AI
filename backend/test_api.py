@@ -13,8 +13,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.main import app
-from ml.train import ENGINEERED_COLUMNS, engineer_features
+from backend.main import app  # noqa: E402
+from ml.train import ENGINEERED_COLUMNS, engineer_features  # noqa: E402
 
 EXPECTED_FEATURE_COUNT = 30
 

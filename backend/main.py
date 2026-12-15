@@ -22,7 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.schemas import (
+from backend.schemas import (  # noqa: E402
     ApplicantInput,
     DriftBatchRequest,
     DriftReportSource,
@@ -35,7 +35,7 @@ from backend.schemas import (
     RiskTier,
     ShapContribution,
 )
-from ml.train import ENGINEERED_COLUMNS, engineer_features
+from ml.train import ENGINEERED_COLUMNS, engineer_features  # noqa: E402
 
 MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "model.joblib"
 REFERENCE_DATA_PATH = PROJECT_ROOT / "ml" / "artifacts" / "reference_data.parquet"

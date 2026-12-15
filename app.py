@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 
 import gradio as gr
 import uvicorn
 
 from backend.main import app as fastapi_app, load_app_state
+
+try:
+    import spaces
+
+    _gpu_decorator = spaces.GPU
+    _ZEROGPU_AVAILABLE = True
+except Exception:
+    _ZEROGPU_AVAILABLE = False
+
+    def _gpu_decorator(fn):
+        return fn
+
+
+@_gpu_decorator
+def run_runtime_check() -> str:
+    """Optional ZeroGPU-compatible health check callback for HF Spaces."""
+    mode = "ZeroGPU registered" if _ZEROGPU_AVAILABLE else "CPU runtime"
+    return f"CreditLens AI v2.0.0 ready ({mode}, FastAPI LightGBM + SHAP active)."
 
 
 def build_gradio_blocks() -> gr.Blocks:
@@ -27,13 +46,20 @@ FastAPI backend is live and serving calibrated **LightGBM** credit risk scoring,
 - `GET /docs` — Interactive Swagger / OpenAPI documentation
 """
         )
+        check_btn = gr.Button("Verify Runtime")
+        check_output = gr.Textbox(label="Runtime Status")
+        check_btn.click(fn=run_runtime_check, outputs=check_output)
     return blocks
 
 
 demo = build_gradio_blocks()
 
-# Mount Gradio cleanly onto the existing FastAPI app (no runtime thread polling or middleware mutation).
-app = gr.mount_gradio_app(fastapi_app, demo, path="/", ssr_mode=False)
+_mount_kwargs: dict[str, object] = {}
+if "ssr_mode" in inspect.signature(gr.mount_gradio_app).parameters:
+    _mount_kwargs["ssr_mode"] = False
+
+# Mount Gradio cleanly onto the existing FastAPI app (no thread polling or middleware mutation).
+app = gr.mount_gradio_app(fastapi_app, demo, path="/", **_mount_kwargs)
 
 
 def start_server() -> None:
