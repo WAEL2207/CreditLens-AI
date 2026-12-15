@@ -23,7 +23,7 @@ CreditLens AI is an end-to-end MLOps and Risk Intelligence application built on 
 |       UCI OpenML Dataset          |       |      ML Training Pipeline (ml/)        |
 |  default-of-credit-card-clients   | ----> |  - Case-insensitive X1..X23 -> UCI     |
 |     (30,000 rows, 23 raw cols)    |       |  - UCI categorical cleaning + 7 ratios |
-+-----------------------------------+       |  - 5-Fold Stratified CV LightGBM (30f) |
++-----------------------------------+       |  - 5-Fold Stratified CV LightGBM (28f) |
                                             +-------------------+--------------------+
                                                                 |
                                        Saves model.joblib, reference_data + holdout_data.parquet
