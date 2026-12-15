@@ -26,7 +26,7 @@ CreditLens AI is an end-to-end MLOps and Risk Intelligence application built on 
 +-----------------------------------+       |  - 5-Fold Stratified CV LightGBM (30f) |
                                             +-------------------+--------------------+
                                                                 |
-                                       Saves model.joblib & 1,000-row reference_data.parquet
+                                       Saves model.joblib, reference_data + holdout_data.parquet
                                                                 v
 +-----------------------------------+       +----------------------------------------+
 |     React + Vite Dashboard        | <---> |         FastAPI Backend (backend/)     |
