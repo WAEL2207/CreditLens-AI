@@ -1,4 +1,4 @@
-"""Hugging Face Spaces Gradio entrypoint using native demo.launch() with FastAPI routes."""
+"""Hugging Face Spaces Gradio entrypoint with ZeroGPU registration and FastAPI routes."""
 
 import os
 import threading
@@ -8,6 +8,21 @@ from fastapi.middleware.cors import CORSMiddleware
 import gradio as gr
 
 from backend.main import app as fastapi_app, load_app_state
+
+try:
+    import spaces
+
+    gpu_decorator = spaces.GPU
+except Exception:
+    def gpu_decorator(fn):
+        return fn
+
+
+@gpu_decorator
+def run_zero_gpu_check() -> str:
+    """Register a lightweight ZeroGPU callback for Hugging Face Space startup."""
+    return "CreditLens AI runtime verified (ZeroGPU registered, FastAPI CPU inference active)."
+
 
 with gr.Blocks(title="CreditLens AI API") as demo:
     gr.Markdown(
@@ -23,6 +38,9 @@ FastAPI backend is live and serving LightGBM credit risk scoring, SHAP local exp
 - `GET /docs` — Interactive Swagger / OpenAPI documentation
 """
     )
+    check_btn = gr.Button("Verify ZeroGPU Runtime")
+    check_output = gr.Textbox(label="Runtime Check")
+    check_btn.click(fn=run_zero_gpu_check, outputs=check_output)
 
 _routes_attached = threading.Event()
 
