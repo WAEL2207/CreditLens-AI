@@ -58,6 +58,10 @@ class HealthResponse(BaseModel):
     metrics: dict[str, Any] | None = None
     risk_thresholds: dict[str, float] | None = None
     fairness_audit: dict[str, Any] | None = None
+    excluded_features: list[str] = Field(
+        default_factory=list,
+        description="Inputs the API accepts but the model ignores (kept for fairness audits).",
+    )
 
 
 class EngineeredFeatures(BaseModel):

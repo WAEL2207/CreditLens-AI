@@ -285,7 +285,8 @@ def simulate_production_data(
         current["BILL_AMT1"] = current["BILL_AMT1"] * 1.30 + 10000.0
     elif scenario == "severe":
         current["LIMIT_BAL"] = (current["LIMIT_BAL"] * 0.50).clip(lower=1000.0)
-        current["AGE"] = (current["AGE"] - 5).clip(lower=21)
+        if "AGE" in current.columns:
+            current["AGE"] = (current["AGE"] - 5).clip(lower=21)
         for col in PAY_COLUMNS:
             current[col] = (current[col] + 2).clip(upper=8)
         for col in BILL_COLUMNS:
@@ -420,6 +421,7 @@ def health() -> HealthResponse:
         metrics=metadata.get("metrics"),
         risk_thresholds=app.state.risk_thresholds,
         fairness_audit=metadata.get("fairness_audit"),
+        excluded_features=list(metadata.get("excluded_from_model") or []),
     )
 
 
