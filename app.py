@@ -25,4 +25,7 @@ FastAPI backend is live and serving LightGBM credit risk scoring, SHAP local exp
 app = gr.mount_gradio_app(fastapi_app, demo, path="/")
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 7860)))
+    host = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
+    port = int(os.environ.get("GRADIO_SERVER_PORT") or os.environ.get("PORT") or 7860)
+    print(f"Starting CreditLens AI server on {host}:{port}")
+    uvicorn.run(app, host=host, port=port)
