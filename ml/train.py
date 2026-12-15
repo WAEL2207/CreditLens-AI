@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,23 @@ def compute_fairness_audit(
     return audit
 
 
+REFERENCE_ROWS = 2000
+HOLDOUT_ROWS = 2000
+RISK_THRESHOLDS = {"low_max": 0.25, "medium_max": 0.55}
+TRACKED_PACKAGES = ("lightgbm", "scikit-learn", "shap", "numpy", "pandas")
+
+
+def library_versions() -> dict[str, str]:
+    """Record the versions that produced the artifact, so serving can detect mismatches."""
+    found: dict[str, str] = {}
+    for package in TRACKED_PACKAGES:
+        try:
+            found[package] = version(package)
+        except PackageNotFoundError:
+            continue
+    return found
+
+
 def build_lgbm_model(n_estimators: int = 600) -> LGBMClassifier:
     """Create a well-regularized, naturally calibrated binary LightGBM classifier."""
     return LGBMClassifier(
@@ -307,6 +325,11 @@ def main() -> None:
     base_rate = float(y_test.mean())
     mean_pred_prob = float(y_prob.mean())
     fairness = compute_fairness_audit(X_test, y_test, y_prob, threshold=0.35)
+    # Also audit at the API's tier edges, which is where flagging decisions happen.
+    fairness["at_tier_thresholds"] = {
+        name: compute_fairness_audit(X_test, y_test, y_prob, threshold=value)
+        for name, value in RISK_THRESHOLDS.items()
+    }
 
     # Verify SHAP TreeExplainer compatibility with categorical splits before persisting.
     explainer = shap.TreeExplainer(model)
@@ -340,10 +363,8 @@ def main() -> None:
             "true_default_rate": round(base_rate, 4),
             "mean_predicted_prob": round(mean_pred_prob, 4),
         },
-        "risk_thresholds": {
-            "low_max": 0.25,
-            "medium_max": 0.55,
-        },
+        "risk_thresholds": dict(RISK_THRESHOLDS),
+        "library_versions": library_versions(),
         "fairness_audit": fairness,
     }
 
@@ -357,13 +378,23 @@ def main() -> None:
     joblib.dump(model_bundle, model_path)
     print(f"Saved model artifact to {model_path}")
 
+    # Drift baseline comes from the training split; the "current" pool for simulated
+    # scenarios comes from the test split, so the two never share rows.
     X_ref, _ = train_test_split(
-        X_train_full, train_size=1000, stratify=y_train_full, random_state=42
+        X_train_full, train_size=REFERENCE_ROWS, stratify=y_train_full, random_state=42
     )
     X_ref = X_ref[feature_names].reset_index(drop=True)
     reference_path = artifacts_dir / "reference_data.parquet"
     X_ref.to_parquet(reference_path, index=False)
     print(f"Saved reference data ({len(X_ref)} rows) to {reference_path}")
+
+    X_hold, _ = train_test_split(
+        X_test, train_size=HOLDOUT_ROWS, stratify=y_test, random_state=42
+    )
+    X_hold = X_hold[feature_names].reset_index(drop=True)
+    holdout_path = artifacts_dir / "holdout_data.parquet"
+    X_hold.to_parquet(holdout_path, index=False)
+    print(f"Saved held-out drift sample ({len(X_hold)} rows) to {holdout_path}")
 
     verify_evidently_imports()
 

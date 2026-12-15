@@ -56,6 +56,8 @@ class HealthResponse(BaseModel):
     feature_count: int
     model_version: str = "2.0.0"
     metrics: dict[str, Any] | None = None
+    risk_thresholds: dict[str, float] | None = None
+    fairness_audit: dict[str, Any] | None = None
 
 
 class EngineeredFeatures(BaseModel):
